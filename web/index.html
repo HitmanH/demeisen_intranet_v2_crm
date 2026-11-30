@@ -235,6 +235,13 @@ nav.tabs .menu-list { position: absolute; top: calc(100% + 4px); left: 0; z-inde
   header.top .wrap { gap: 8px; }
   nav.tabs a, nav.tabs summary, nav.tabs .tab-off { padding: 6px 10px; }
 }
+.cp-list { list-style: none; margin: 0; padding: 0; }
+.cp-item { padding: 12px 16px; border-top: 1px solid var(--line); }
+.cp-item:first-child { border-top: 0; }
+.cp-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.cp-meta .btn { margin-left: auto; }
+.cp-text { margin: 6px 0 0; white-space: pre-wrap; line-height: 1.5; }
+.cp-form { padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .proforma { background: var(--intel-soft); border-bottom: 1px solid var(--line); font-size: 12.5px; }
 .proforma .wrap { padding-block: 6px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
 .proforma strong { color: var(--intel); letter-spacing: 0.06em; text-transform: uppercase; font-size: 11px; margin-right: 6px; }
@@ -632,7 +639,11 @@ function seed() {
       { id: 6, desc: 'Update investor letter distribution list', due: rel(18), ownerId: 3, interactionId: null, status: 'Open' },
       { id: 7, desc: 'Book follow-up call with Pat Lane', due: '', ownerId: 4, interactionId: 2, status: 'Open' }
     ],
-    pairings: []
+    pairings: [],
+    ciProfiles: [
+      { id: 1, allocatorId: 1, sourceId: 3, date: rel(-20), updatedBy: 'Example',
+        text: 'Long-standing allocator to discretionary macro and relative value; prefers managers with 3+ years of audited track record and capacity above $500m. Decisions run through a monthly committee; first meetings are usually with the deputy CIO.' }
+    ]
   };
 }
 // The live list comes from the engagement_stage table; this copy is for browser-only data.
@@ -651,8 +662,9 @@ function save(changed = true) {
   if (typeof renderStatus === 'function') renderStatus();
   return true;
 }
-let db = LIVE ? { companies: [], people: [], interactions: [], actions: [], pairings: [] } : (load() || seed());
+let db = LIVE ? { companies: [], people: [], interactions: [], actions: [], pairings: [], ciProfiles: [] } : (load() || seed());
 db.pairings = db.pairings || []; // browser data saved before pairings existed
+db.ciProfiles = db.ciProfiles || []; // browser data saved before CI profiles existed
 db.companies.forEach(c => { if (!c.stage) c.stage = NO_STAGE; }); // browser data saved before engagement stages existed
 
 /* ---------- Hosted site: sign-in (authorization code with PKCE) and API calls ---------- */
@@ -1198,6 +1210,8 @@ function allocatorBody(c) {
       <div class="panel tile ${openActs.some(a => bucket(a) === 'overdue') ? 'crit' : ''}"><span class="n">${openActs.length}</span><span class="lbl">Open actions</span><span class="small">${openActs.filter(a => bucket(a) === 'overdue').length} overdue</span></div>
     </div>
 
+    ${ciProfilesPanel(c, 'allocator')}
+
     ${activityPanel(its)}
 
     <div class="two-col">
@@ -1485,6 +1499,8 @@ function capIntroBody(c) {
           <td class="num">${r.n}</td><td>${r.last ? `<span class="mono">${fmt(r.last.date)}</span> <a href="#" class="clamp" data-open-int="${r.last.id}">${esc(r.last.desc)}</a>` : '<span class="muted">None</span>'}</td></tr>`).join('')}</tbody></table></div>`
         : '<div class="empty">No allocators linked yet. Record one under CI Lead or Connections, or log an entry with them as the external party.</div>'}
     </section>
+
+    ${ciProfilesPanel(c, 'introducer')}
 
     ${activityPanel(its)}
 
@@ -1997,6 +2013,91 @@ function wirePairingForm(editing, close) {
   });
 }
 
+/* ---------- CI profiles ---------- */
+// The description an introducer (a bank's cap intro team, a third party marketer, ...) holds on an allocator: about a
+// paragraph each, one current profile per allocator and introducer. Shown on both one-pagers; edited in place.
+let cpEdit = null; // the profile being edited or added, or null
+const cpCoName = id => company(id)?.name || '';
+function ciProfilesPanel(c, side) {
+  const onAllocator = side === 'allocator';
+  const otherOf = p => onAllocator ? p.sourceId : p.allocatorId;
+  const list = db.ciProfiles.filter(p => (onAllocator ? p.allocatorId : p.sourceId) === c.id)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || cpCoName(otherOf(a)).localeCompare(cpCoName(otherOf(b))));
+  const here = cpEdit && (onAllocator ? cpEdit.allocatorId : cpEdit.sourceId) === c.id ? cpEdit : null;
+  const item = p => {
+    const other = company(otherOf(p));
+    return `<li class="cp-item"><div class="cp-meta">${other ? coPill(other) : '<span class="muted">Unknown</span>'}
+        ${p.date ? `<span class="mono muted">${fmt(p.date)}</span>` : ''}${p.updatedBy ? `<span class="muted">· updated by ${esc(p.updatedBy)}</span>` : ''}
+        <button type="button" class="btn ghost sm" data-cp-edit="${p.id}">Edit</button></div>
+      <p class="cp-text">${esc(p.text)}</p></li>`;
+  };
+  return `<section class="panel" id="cp-panel">
+      <div class="sec-head"><h2>${onAllocator ? 'Investor CI profiles' : 'Investor CI profiles they hold'}</h2>
+        <button type="button" class="btn ghost sm" data-cp-new="${c.id}" data-cp-side="${side}">Add profile</button></div>
+      ${here ? ciProfileForm(here, side) : ''}
+      ${list.length ? `<ul class="cp-list">${list.map(item).join('')}</ul>`
+        : `<div class="empty">${onAllocator ? 'No profiles yet. Add the description each bank cap intro team (or other introducer) holds on this allocator.' : 'No allocator profiles from this introducer yet.'}</div>`}
+    </section>`;
+}
+function ciProfileForm(p, side) {
+  const typed = (types, sel) => types.map(t => {
+    const cs = db.companies.filter(x => x.type === t).sort((a, b) => a.name.localeCompare(b.name));
+    return cs.length ? `<optgroup label="${t}">${cs.map(x => `<option value="${x.id}" ${x.id === sel ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</optgroup>` : '';
+  }).join('');
+  return `<form class="cp-form" id="cp-form">
+      <div class="fgrid">
+        <div class="field"><label class="lbl" for="cp-al">Allocator</label><select id="cp-al" ${side === 'allocator' ? 'disabled' : ''}><option value="">Choose an allocator</option>${typed(ALLOCATOR_TYPES, p.allocatorId)}</select></div>
+        <div class="field"><label class="lbl" for="cp-src">Introducer (whose profile)</label><select id="cp-src" ${side === 'introducer' ? 'disabled' : ''}><option value="">Choose an introducer</option>${typed([...INTRODUCER_TYPES, 'Other'], p.sourceId)}</select></div>
+        <div class="field"><label class="lbl" for="cp-date">Profile date <em>(optional)</em></label><input type="date" id="cp-date" value="${esc(p.date)}"></div>
+        <div class="field span-all"><label class="lbl" for="cp-text">Profile</label><textarea id="cp-text" rows="5" maxlength="5000" placeholder="The introducer's description of this allocator, about a paragraph">${esc(p.text)}</textarea></div>
+      </div>
+      <div class="form-actions"><button class="btn" type="submit">Save profile</button><button type="button" class="btn ghost" id="cp-cancel">Cancel</button>
+        ${p.id ? '<button type="button" class="btn ghost" id="cp-delete">Delete profile</button>' : ''}<span class="form-error" id="cp-err" role="alert"></span></div>
+    </form>`;
+}
+function openCiProfile(p) {
+  cpEdit = p; route();
+  const panel = document.getElementById('cp-panel');
+  if (panel) { panel.scrollIntoView({ block: 'start' }); document.getElementById(p.id || (p.allocatorId && p.sourceId) ? 'cp-text' : p.allocatorId ? 'cp-src' : 'cp-al')?.focus({ preventScroll: true }); }
+}
+view.addEventListener('click', e => {
+  const nw = e.target.closest('[data-cp-new]');
+  if (nw) { e.preventDefault(); const id = +nw.dataset.cpNew, onAl = nw.dataset.cpSide === 'allocator';
+    openCiProfile({ id: null, allocatorId: onAl ? id : null, sourceId: onAl ? null : id, date: '', text: '' }); return; }
+  const ed = e.target.closest('[data-cp-edit]');
+  if (ed) { e.preventDefault(); openCiProfile({ ...byId(db.ciProfiles, +ed.dataset.cpEdit) }); return; }
+  if (e.target.closest('#cp-cancel')) { e.preventDefault(); cpEdit = null; route(); return; }
+  if (e.target.closest('#cp-delete')) {
+    e.preventDefault();
+    const p = cpEdit, err = document.getElementById('cp-err');
+    if (!p?.id || !confirm(`Delete ${cpCoName(p.sourceId)}'s profile of ${cpCoName(p.allocatorId)}?`)) return;
+    if (LIVE) { liveWrite(async () => { await api('DELETE', `/api/ci-profiles/${p.id}`); await reloadData(); cpEdit = null; route(); toast('Profile deleted'); }, err); return; }
+    db.ciProfiles = db.ciProfiles.filter(x => x.id !== p.id); save(); cpEdit = null; route(); toast('Profile deleted');
+  }
+});
+view.addEventListener('submit', e => {
+  if (e.target.id !== 'cp-form') return;
+  e.preventDefault();
+  const p = cpEdit, err = document.getElementById('cp-err');
+  const rec = { allocatorId: +document.getElementById('cp-al').value || null, sourceId: +document.getElementById('cp-src').value || null,
+    date: document.getElementById('cp-date').value, text: document.getElementById('cp-text').value.trim() };
+  if (!rec.allocatorId) { err.textContent = 'Choose the allocator.'; return; }
+  if (!rec.sourceId) { err.textContent = 'Choose the introducer whose profile this is.'; return; }
+  if (rec.allocatorId === rec.sourceId) { err.textContent = 'Choose two different companies.'; return; }
+  if (!rec.text) { err.textContent = 'Add the profile text.'; return; }
+  const dup = db.ciProfiles.find(x => x.id !== p.id && x.allocatorId === rec.allocatorId && x.sourceId === rec.sourceId);
+  if (dup) { err.textContent = `${cpCoName(rec.sourceId)} already has a profile for ${cpCoName(rec.allocatorId)}. Edit that one instead.`; return; }
+  if (LIVE) {
+    liveWrite(async () => {
+      await api(p.id ? 'PUT' : 'POST', p.id ? `/api/ci-profiles/${p.id}` : '/api/ci-profiles', { ...rec, expectedValidFrom: p.validFrom });
+      await reloadData(); cpEdit = null; route(); toast('Profile saved');
+    }, err);
+    return;
+  }
+  if (p.id) Object.assign(byId(db.ciProfiles, p.id), rec, { updatedBy: 'You' }); else db.ciProfiles.push({ id: nextId(db.ciProfiles), ...rec, updatedBy: 'You' });
+  save(); cpEdit = null; route(); toast('Profile saved');
+});
+
 /* ---------- Shared clicks ---------- */
 view.addEventListener('click', e => {
   const open = e.target.closest('[data-open-int]');
@@ -2161,7 +2262,16 @@ function importWorkbook(buf, filename) {
     it.materials.push({ name, date: xlDate(col(r, 'Date Shared')) || it.date, version: str(col(r, 'Version')) });
   });
 
-  return { companies, people, interactions, actions, pairings,
+  // Optional: older workbooks have no CI profile tab.
+  const ciProfiles = [];
+  if (wb.SheetNames.some(n => lc(n) === 'ci profile')) readSheet(wb, 'CI Profile').forEach((r, i) => {
+    const al = coByName.get(lc(col(r, 'Allocator'))), src = coByName.get(lc(col(r, 'Introducer'))), text = str(col(r, 'Profile'));
+    if (!al || !src || !text) { warn.push(`CI profile on row ${i + 2} skipped: it needs a known allocator, a known introducer and the profile text.`); return; }
+    if (ciProfiles.some(x => x.allocatorId === al.id && x.sourceId === src.id)) return;
+    ciProfiles.push({ id: +col(r, 'Profile ID') || 100000 + i, allocatorId: al.id, sourceId: src.id, date: xlDate(col(r, 'Profile Date')), text, updatedBy: str(col(r, 'Updated By')) });
+  });
+
+  return { companies, people, interactions, actions, pairings, ciProfiles,
     meta: { source: filename, loadedAt: new Date().toISOString(), warnings: warn } };
 }
 
@@ -2200,7 +2310,7 @@ const xdt = s => { if (!s) return ''; const d = new Date(s); return Date.UTC(d.g
 function buildWorkbook() {
   const coName = id => company(id)?.name || '';
   const pName = id => person(id)?.name || '';
-  const DATE_FMT = { 'Date Shared': 'dd-mmm-yyyy', 'Interaction Date': 'dd-mmm-yyyy', 'Action Due Date': 'dd-mmm-yyyy', 'Last Updated': 'dd-mmm-yyyy hh:mm', 'Date': 'mmm-yy' };
+  const DATE_FMT = { 'Profile Date': 'dd-mmm-yyyy', 'Date Shared': 'dd-mmm-yyyy', 'Interaction Date': 'dd-mmm-yyyy', 'Action Due Date': 'dd-mmm-yyyy', 'Last Updated': 'dd-mmm-yyyy hh:mm', 'Date': 'mmm-yy' };
   const sheet = (rows, widths, header) => {
     const ws = XLSX.utils.json_to_sheet(rows, { header });
     const range = XLSX.utils.decode_range(ws['!ref']);
@@ -2231,6 +2341,9 @@ function buildWorkbook() {
   XLSX.utils.book_append_sheet(wb, sheet([...db.interactions].sort((a, b) => a.id - b.id).flatMap(i => (i.materials || []).map(m => ({ 'Interaction ID': i.id,
     'Company': coName(i.companyId), 'Material': m.name, 'Date Shared': xd(m.date), 'Version': m.version || '' }))), [13, 36, 28, 14, 30],
     ['Interaction ID', 'Company', 'Material', 'Date Shared', 'Version']), 'Material Shared');
+  XLSX.utils.book_append_sheet(wb, sheet(sortId(db.ciProfiles || []).map(p => ({ 'Profile ID': p.id, 'Allocator': coName(p.allocatorId), 'Introducer': coName(p.sourceId),
+    'Profile Date': xd(p.date), 'Profile': p.text, 'Updated By': p.updatedBy || '' })), [10, 36, 36, 14, 100, 22],
+    ['Profile ID', 'Allocator', 'Introducer', 'Profile Date', 'Profile', 'Updated By']), 'CI Profile');
   return XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
 }
 document.getElementById('export').addEventListener('click', async () => {
