@@ -235,6 +235,13 @@ nav.tabs .menu-list { position: absolute; top: calc(100% + 4px); left: 0; z-inde
   header.top .wrap { gap: 8px; }
   nav.tabs a, nav.tabs summary, nav.tabs .tab-off { padding: 6px 10px; }
 }
+.finder { position: relative; }
+.finder input { width: 240px; }
+.finder-list { position: absolute; top: calc(100% + 4px); left: 0; z-index: 20; min-width: 100%; width: max-content; max-width: 420px; margin: 0; padding: 4px; list-style: none;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12); }
+.finder-list li { padding: 6px 8px; border-radius: var(--r); cursor: pointer; font-size: 14px; }
+.finder-list li[aria-selected], .finder-list li[data-i]:hover { background: var(--accent-soft); }
+.finder-list li[aria-disabled] { cursor: default; }
 .cp-list { list-style: none; margin: 0; padding: 0; }
 .cp-item { padding: 12px 16px; border-top: 1px solid var(--line); }
 .cp-item:first-child { border-top: 0; }
@@ -1131,6 +1138,34 @@ const typedCoOpts = (types, sel) => types.map(t => {
   const cs = db.companies.filter(c => c.type === t).sort((a, b) => a.name.localeCompare(b.name));
   return cs.length ? `<optgroup label="${t}">${cs.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</optgroup>` : '';
 }).join('');
+// Find-as-you-type box for the one-pagers: matches the firm's name, types, stage, notes and its people's names and
+// emails (as on Companies); up to 8 matches in a list under the box. Arrow keys and Enter, or a click, open one.
+const coFinderHtml = (id, placeholder) => `<div class="finder"><input type="search" id="${id}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" autocomplete="off"
+    role="combobox" aria-expanded="false" aria-controls="${id}-list"><ul class="finder-list" id="${id}-list" role="listbox" hidden></ul></div>`;
+function wireCoFinder(id, types, pick) {
+  const box = view.querySelector('#' + id), list = view.querySelector(`#${id}-list`);
+  let hits = [], at = 0;
+  const show = () => {
+    const words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
+    hits = words.length ? db.companies.filter(c => types.includes(c.type) && words.every(w => coSearchText(c).includes(w)))
+      .sort((a, b) => (a.name.toLowerCase().startsWith(words[0]) ? 0 : 1) - (b.name.toLowerCase().startsWith(words[0]) ? 0 : 1) || a.name.localeCompare(b.name)).slice(0, 8) : [];
+    at = 0;
+    list.innerHTML = hits.length ? hits.map((c, i) => `<li role="option" data-i="${i}" ${i === at ? 'aria-selected="true"' : ''}><strong>${esc(c.name)}</strong> <span class="muted">${esc(c.type)}${c.stage ? ' · ' + esc(c.stage) : ''}</span></li>`).join('')
+      : words.length ? '<li class="muted" aria-disabled="true">No match</li>' : '';
+    list.hidden = !words.length; box.setAttribute('aria-expanded', String(!list.hidden));
+  };
+  const mark = () => list.querySelectorAll('li[data-i]').forEach(li => li.toggleAttribute('aria-selected', +li.dataset.i === at));
+  box.addEventListener('input', show);
+  box.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' && hits.length) { e.preventDefault(); at = (at + 1) % hits.length; mark(); }
+    else if (e.key === 'ArrowUp' && hits.length) { e.preventDefault(); at = (at - 1 + hits.length) % hits.length; mark(); }
+    else if (e.key === 'Enter' && hits[at]) { e.preventDefault(); pick(hits[at].id); }
+    else if (e.key === 'Escape') { e.stopPropagation(); box.value = ''; show(); }
+  });
+  list.addEventListener('mousedown', e => { const li = e.target.closest('li[data-i]'); if (li) { e.preventDefault(); pick(hits[+li.dataset.i].id); } });
+  box.addEventListener('blur', () => { list.hidden = true; box.setAttribute('aria-expanded', 'false'); });
+  box.addEventListener('focus', () => { if (box.value) show(); });
+}
 // Introducers (Prime CI, third party marketers, prior colleagues, friendly LPs) open the cap intro one-pager; everyone else the allocator one.
 function openOnePager(id) {
   if (isIntroducer(company(id))) { capId = id; goto('capintro'); } else { allocId = id; goto('allocator'); }
@@ -1143,10 +1178,11 @@ function renderAllocator() {
   const c = company(allocId);
   view.innerHTML = `
     <div class="pagehead"><div><h1>Allocator One Pager</h1><p class="sub">Everything on one allocator: contacts, history, what we've shared and what's outstanding.</p></div>
-      <div class="toolbar"><label class="lbl" for="al-co">Allocator</label>
+      <div class="toolbar">${coFinderHtml('al-find', 'Find an allocator or contact')}<label class="lbl" for="al-co">Allocator</label>
         <select id="al-co">${typedCoOpts(ALLOCATOR_TYPES, allocId)}</select></div></div>
     <div id="al-body">${c ? allocatorBody(c) : '<div class="panel empty">Add an investor company to see its one-pager.</div>'}</div>`;
   view.querySelector('#al-co').addEventListener('change', e => { allocId = +e.target.value; renderAllocator(); });
+  wireCoFinder('al-find', ALLOCATOR_TYPES, id => { allocId = id; renderAllocator(); });
   view.querySelector('#op-stage')?.addEventListener('change', e => setStage(c, e.target.value, e.target));
 }
 // Saves a new engagement stage for one company from the one-pager.
@@ -1439,10 +1475,11 @@ function renderCapIntro() {
   const c = company(capId);
   view.innerHTML = `
     <div class="pagehead"><div><h1>Cap Intro / Third Party One Pager</h1><p class="sub">Everything on one introducer (Prime CI, third party marketer, prior colleague or friendly LP): the allocators they introduced or lead, their people, activity and what's outstanding.</p></div>
-      <div class="toolbar"><label class="lbl" for="cap-co">Introducer</label>
+      <div class="toolbar">${coFinderHtml('cap-find', 'Find an introducer or contact')}<label class="lbl" for="cap-co">Introducer</label>
         <select id="cap-co">${typedCoOpts(INTRODUCER_TYPES, capId)}</select></div></div>
     <div>${c ? capIntroBody(c) : '<div class="panel empty">Add a Prime CI, Third Party Marketer, Prior Colleague or Friendly LP company to see its one-pager.</div>'}</div>`;
   view.querySelector('#cap-co').addEventListener('change', e => { capId = +e.target.value; renderCapIntro(); });
+  wireCoFinder('cap-find', INTRODUCER_TYPES, id => { capId = id; renderCapIntro(); });
 }
 function capIntroBody(c) {
   const its = db.interactions.filter(i => i.companyId === c.id || i.viaId === c.id).sort(byRecent);
