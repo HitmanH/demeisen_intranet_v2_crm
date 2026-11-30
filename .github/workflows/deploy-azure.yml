@@ -17,6 +17,7 @@ env:
   APP: demeisen-v2-crm
   MIGRATE_JOB: demeisen-v2-crm-migrate
   BACKUP_JOB: demeisen-v2-crm-backup
+  EXPORT_JOB: demeisen-v2-db-export
   BASE_PATH: /crm/
   FRONT_DOOR: https://mycroft.demeisen.io
 jobs:
@@ -69,12 +70,16 @@ jobs:
             esac; sleep 10
           done
           [ "$S" = Succeeded ] || { echo "::error::Migration run $EX did not finish in 10 minutes."; exit 1; }
-      - name: App and backup job
+      - name: App, backup and export jobs
         if: steps.exists.outputs.ok == 'true'
         run: |
           set -euo pipefail
           IMG="$ACR/$IMAGE:$GITHUB_SHA"
           az containerapp job update -n "$BACKUP_JOB" -g "$RG" --image "$IMG" -o none
+          # The database export job (infra/azure/db-export.bicep), once it has been set up.
+          if az containerapp job show -n "$EXPORT_JOB" -g "$RG" --query name -o tsv >/dev/null 2>&1; then
+            az containerapp job update -n "$EXPORT_JOB" -g "$RG" --image "$IMG" -o none
+          else echo "::notice::$EXPORT_JOB is not set up yet (infra/azure/db-export.bicep); skipped."; fi
           az containerapp update -n "$APP" -g "$RG" --image "$IMG" -o none
       - name: Check the live app
         if: steps.exists.outputs.ok == 'true'
