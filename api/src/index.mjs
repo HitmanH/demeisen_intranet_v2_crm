@@ -66,6 +66,14 @@ function pairingFields(b) {
   return { allocator_company_id: cleanInt(b.allocatorId, 'allocator', true), counterparty_company_id: cleanInt(b.counterpartyId, 'counterparty', true),
     connection_type: cleanText(b.connection, 50, 'connection', true), connection_detail: cleanText(b.detail, 200, 'detail'), connection_date: cleanDate(b.date, 'date') };
 }
+function ciProfileFields(b) {
+  return { allocator_company_id: cleanInt(b.allocatorId, 'allocator', true), source_company_id: cleanInt(b.sourceId, 'introducer', true),
+    profile_text: cleanText(b.text, 5000, 'profile', true), profile_date: cleanDate(b.date, 'date') };
+}
+const ciProfileWrite = async fn => {
+  try { return await fn(); }
+  catch (e) { if (e.errno === 1062) throw new HttpError(409, 'That introducer already has a profile for this allocator. Edit that one instead.'); throw e; }
+};
 const pairingWrite = async fn => {
   try { return await fn(); }
   catch (e) { if (e.errno === 1062) throw new HttpError(409, 'That pairing already exists.'); throw e; }
@@ -78,12 +86,13 @@ const insert = async (c, table, f) => {
 
 /* ---------- Reads ---------- */
 async function getData(c) {
-  const [[companies], [people], [interactions], [links], [actions], [edited], [pairings], [stages], [materials], [materialTypes]] = await Promise.all([
+  const [[companies], [people], [interactions], [links], [actions], [edited], [pairings], [stages], [materials], [materialTypes], [profiles]] = await Promise.all([
     c.query('SELECT * FROM company'), c.query('SELECT * FROM person'), c.query('SELECT * FROM interaction'),
     c.query('SELECT interaction_id, person_id FROM interaction_person'), c.query('SELECT * FROM action'),
     c.query("SELECT DISTINCT interaction_id FROM interaction_history WHERE operation = 'UPDATE'"),
     c.query('SELECT * FROM counterparty_pairing'), c.query('SELECT stage_name FROM engagement_stage ORDER BY sort_order'),
-    c.query('SELECT interaction_id, material_name, shared_date, version FROM interaction_material'), c.query('SELECT material_name FROM material_type ORDER BY sort_order')
+    c.query('SELECT interaction_id, material_name, shared_date, version FROM interaction_material'), c.query('SELECT material_name FROM material_type ORDER BY sort_order'),
+    c.query('SELECT * FROM ci_profile')
   ]);
   const matByIx = new Map();
   materials.forEach(m => { if (!matByIx.has(m.interaction_id)) matByIx.set(m.interaction_id, []); matByIx.get(m.interaction_id).push({ name: m.material_name, date: m.shared_date, version: m.version || '' }); });
@@ -100,7 +109,9 @@ async function getData(c) {
       people: byIx.get(x.interaction_id) || [], materials: matByIx.get(x.interaction_id) || [], recordedBy: x.recorded_by_person_id, desc: x.description, next: x.next_steps || '', review: x.review || '', validFrom: x.valid_from,
       ...(wasEdited.has(x.interaction_id) ? { updated: x.valid_from.replace(' ', 'T') + 'Z' } : {}) })),
     actions: actions.map(x => ({ id: x.action_id, desc: x.description, due: x.due_date || '', ownerId: x.owner_person_id, interactionId: x.interaction_id, status: x.status, review: x.review || '', validFrom: x.valid_from })),
-    pairings: pairings.map(x => ({ id: x.pairing_id, allocatorId: x.allocator_company_id, counterpartyId: x.counterparty_company_id, connection: x.connection_type, detail: x.connection_detail || '', date: x.connection_date || '', validFrom: x.valid_from }))
+    pairings: pairings.map(x => ({ id: x.pairing_id, allocatorId: x.allocator_company_id, counterpartyId: x.counterparty_company_id, connection: x.connection_type, detail: x.connection_detail || '', date: x.connection_date || '', validFrom: x.valid_from })),
+    ciProfiles: profiles.map(x => ({ id: x.profile_id, allocatorId: x.allocator_company_id, sourceId: x.source_company_id, text: x.profile_text, date: x.profile_date || '',
+      updatedBy: x.updated_by || '', validFrom: x.valid_from }))
   };
 }
 async function getHistory(c, id) {
@@ -174,6 +185,13 @@ const routes = [
   ['PUT', /^\/api\/people\/(\d+)$/, async (c, m, b) => { await updateRow(c, 'person', 'person_id', +m[1], personFields(b), b.expectedValidFrom); return { id: +m[1] }; }, true],
   ['POST', /^\/api\/pairings$/, (c, m, b) => pairingWrite(async () => ({ id: await insert(c, 'counterparty_pairing', pairingFields(b)) })), true],
   ['PUT', /^\/api\/pairings\/(\d+)$/, (c, m, b) => pairingWrite(async () => { await updateRow(c, 'counterparty_pairing', 'pairing_id', +m[1], pairingFields(b), b.expectedValidFrom); return { id: +m[1] }; }), true],
+  ['POST', /^\/api\/ci-profiles$/, (c, m, b) => ciProfileWrite(async () => ({ id: await insert(c, 'ci_profile', ciProfileFields(b)) })), true],
+  ['PUT', /^\/api\/ci-profiles\/(\d+)$/, (c, m, b) => ciProfileWrite(async () => { await updateRow(c, 'ci_profile', 'profile_id', +m[1], ciProfileFields(b), b.expectedValidFrom); return { id: +m[1] }; }), true],
+  ['DELETE', /^\/api\/ci-profiles\/(\d+)$/, async (c, m) => {
+    const [r] = await c.query('DELETE FROM ci_profile WHERE profile_id = ?', [+m[1]]);
+    if (!r.affectedRows) throw new HttpError(404, 'That record no longer exists. Reload to see the latest data.');
+    return { id: +m[1] };
+  }, true],
   ['DELETE', /^\/api\/pairings\/(\d+)$/, async (c, m) => {
     const [r] = await c.query('DELETE FROM counterparty_pairing WHERE pairing_id = ?', [+m[1]]);
     if (!r.affectedRows) throw new HttpError(404, 'That record no longer exists. Reload to see the latest data.');
@@ -231,8 +249,8 @@ export async function handleApi(event) {
 }
 
 /* ---------- Nightly backup: every table as CSV, a workbook that can seed an empty database, and a manifest with counts ---------- */
-export const BACKUP_TABLES = ['engagement_stage', 'material_type', 'company', 'person', 'interaction', 'interaction_person', 'action', 'counterparty_pairing', 'interaction_material',
-  'company_history', 'person_history', 'interaction_history', 'interaction_person_history', 'action_history', 'counterparty_pairing_history', 'interaction_material_history'];
+export const BACKUP_TABLES = ['engagement_stage', 'material_type', 'company', 'person', 'interaction', 'interaction_person', 'action', 'counterparty_pairing', 'interaction_material', 'ci_profile',
+  'company_history', 'person_history', 'interaction_history', 'interaction_person_history', 'action_history', 'counterparty_pairing_history', 'interaction_material_history', 'ci_profile_history'];
 
 // Where backups go: S3 on AWS; Azure Blob storage (container crm-backups) when AZURE_STORAGE_ACCOUNT is set.
 async function backupWriter() {
