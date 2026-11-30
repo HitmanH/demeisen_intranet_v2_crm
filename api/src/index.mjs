@@ -217,10 +217,22 @@ export async function handleApi(event) {
   // Served at /api/... on its own address, or /crm/api/... behind the Demeisen front door: route on the /api/... part.
   const raw = event.rawPath || '', at = raw.indexOf('/api/'), path = at > 0 ? raw.slice(at) : raw;
   const route = routes.map(r => ({ r, m: r[0] === method && path.match(r[1]) })).find(x => x.m);
-  if (!route) return reply(404, { error: 'Not found.' });
+  const exportsCall = path === '/api/exports' && ['GET', 'POST'].includes(method);
+  if (!route && !exportsCall) return reply(404, { error: 'Not found.' });
   let body = {};
   try { body = event.body ? JSON.parse(event.isBase64Encoded ? Buffer.from(event.body, 'base64').toString('utf8') : event.body) : {}; }
   catch { return reply(400, { error: 'The request could not be read.' }); }
+  // Settings → Export to AWS: no CRM database connection; checks the person is an export administrator.
+  if (exportsCall) {
+    try {
+      const x = await import('./dbexport.mjs');
+      return reply(200, method === 'GET' ? await x.exportStatus(user) : await x.startExport(user, body.scope));
+    } catch (e) {
+      if (e instanceof HttpError) return reply(e.status, { error: e.message });
+      console.error('export request failed', method, e.code || e.name);
+      return reply(500, { error: 'Something went wrong with the export.' });
+    }
+  }
 
   let c;
   try {
