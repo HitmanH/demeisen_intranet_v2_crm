@@ -1677,7 +1677,11 @@ function renderResults() {
 }
 
 /* ---------- Companies ---------- */
-let coEdit = null, coStage = '';
+let coEdit = null, coStage = '', coQ = '';
+function coSearchText(c) {
+  const ppl = db.people.filter(p => p.companyId === c.id).map(p => `${p.name} ${p.email || ''}`).join(' ');
+  return [c.name, c.type, c.investorType, c.investmentType, c.stage, c.notes, ppl].filter(Boolean).join(' ').toLowerCase();
+}
 function renderCompanies() {
   const stats = c => {
     const its = db.interactions.filter(i => i.companyId === c.id);
@@ -1691,7 +1695,8 @@ function renderCompanies() {
   const distinct = k => [...new Set(db.companies.map(c => c[k]).filter(Boolean))].sort();
   view.innerHTML = `
     <div class="pagehead"><div><h1>Companies</h1><p class="sub">Investors, prime broker cap intro desks, and Demeisen itself.</p></div>
-      <div class="toolbar"><label class="lbl" for="co-stage-filter">Engagement stage</label>
+      <div class="toolbar"><input type="search" id="co-q" placeholder="Find a company or contact" aria-label="Find a company or contact" value="${esc(coQ)}" style="width:240px">
+        <label class="lbl" for="co-stage-filter">Engagement stage</label>
         <select id="co-stage-filter"><option value="">All stages</option>${stageOpts(coStage)}</select>
         <button type="button" class="btn" id="co-new">Add company</button></div></div>
     <div class="stack">
@@ -1712,13 +1717,25 @@ function renderCompanies() {
       </form>` : ''}
       <div class="panel tbl-wrap"><table>
         <thead><tr><th>Company</th><th>Type</th><th>Investor type</th><th>Investment type</th><th>Engagement stage</th><th class="num">People</th><th>Last contact</th><th class="num">Open actions</th><th>Updated by</th><th></th></tr></thead>
-        <tbody>${rows.map(c => { const s = stats(c); return `<tr>
+        <tbody>${rows.map(c => { const s = stats(c); return `<tr data-q="${esc(coSearchText(c))}">
           <td>${c.type !== 'Demeisen' ? `<button type="button" class="linkbtn" data-filter-co="${c.id}" title="Open ${esc(c.name)} one-pager"><strong>${esc(c.name)}</strong></button>` : `<strong>${esc(c.name)}</strong>`}</td><td><span class="pill ${tcls(c.type)}">${esc(c.type)}</span></td><td>${esc(c.investorType)}</td><td>${esc(c.investmentType)}</td><td>${esc(c.stage)}</td>
           <td class="num"><button type="button" class="linkbtn" data-pe-co="${c.id}" title="Show ${esc(c.name)} people">${s.people}</button></td><td class="mono">${s.last ? fmt(s.last) : '<span class="muted">None</span>'}</td><td class="num">${s.open}</td><td style="white-space:nowrap">${esc(c.updatedBy || '')}</td>
           <td style="white-space:nowrap;text-align:right">${c.type !== 'Demeisen' ? `<button type="button" class="btn ghost sm" data-filter-co="${c.id}">One-pager</button>` : ''}<button type="button" class="btn ghost sm" data-co-edit="${c.id}">Edit</button></td></tr>`; }).join('')}
         ${rows.length ? '' : '<tr><td colspan="10" class="muted">No companies at this stage.</td></tr>'}
+        <tr id="co-nomatch" hidden><td colspan="10" class="muted">No company or contact matches that search.</td></tr>
         </tbody></table></div>
     </div>`;
+  // Find as you type: name, investor and investment type, notes, and the names and emails of the company's people.
+  const coSearch = view.querySelector('#co-q');
+  const applyCoSearch = () => {
+    const words = coQ.toLowerCase().split(/\s+/).filter(Boolean); let shown = 0;
+    view.querySelectorAll('tbody tr[data-q]').forEach(tr => { const hit = words.every(w => tr.dataset.q.includes(w)); tr.hidden = !hit; shown += hit; });
+    view.querySelector('#co-nomatch').hidden = !(rows.length && words.length && !shown);
+  };
+  coSearch.addEventListener('input', () => { coQ = coSearch.value; applyCoSearch(); });
+  coSearch.addEventListener('keydown', e => { if (e.key === 'Escape' && coSearch.value) { e.stopPropagation(); coSearch.value = coQ = ''; applyCoSearch(); } });
+  applyCoSearch();
+  if (!editing) coSearch.focus({ preventScroll: true });
   view.querySelector('#co-stage-filter').addEventListener('change', e => { coStage = e.target.value; renderCompanies(); });
   view.querySelector('#co-new').addEventListener('click', () => { coEdit = 'new'; renderCompanies(); view.querySelector('#co-name').focus(); });
   view.querySelectorAll('[data-co-edit]').forEach(b => b.addEventListener('click', () => { coEdit = +b.dataset.coEdit; renderCompanies(); window.scrollTo(0, 0); }));
