@@ -301,6 +301,17 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .proforma details ul { margin: 6px 0 0; padding-left: 18px; max-height: 160px; overflow: auto; }
 .proforma h1 { flex-basis: 100%; margin: 12px 0 4px; }
 .proforma .acts-row { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.proforma .xp { flex-basis: 100%; border-top: 1px solid var(--line); margin-top: 6px; padding: 8px 0 10px; }
+.proforma .xp h2 { font-size: 15px; margin: 4px 0; }
+.proforma .xp p { margin: 4px 0; }
+.xp-row { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+.xp-row fieldset { border: 0; padding: 0; margin: 0; display: flex; gap: 14px; }
+.xp-row label { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }
+.xp-warn { color: var(--intel); font-weight: 600; }
+.xp-bad { color: var(--crit); font-weight: 600; }
+.xp table { border-collapse: collapse; margin-top: 6px; }
+.xp th, .xp td { text-align: left; padding: 3px 12px 3px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .proforma .unsaved { display: inline-block; margin-left: 6px; font-weight: 600; color: var(--crit); }
 .pill.intel { background: var(--intel-soft); color: var(--intel); }
 .pill.ixn { background: var(--hover); color: var(--ink); border: 1px solid var(--line); }
@@ -508,6 +519,21 @@ td.num, th.num { text-align: right; }
       <button type="button" class="btn sm" id="export">Save workbook (.xlsx)</button>
       <button type="button" class="linkbtn" id="reset">Reset to example data</button>
     </div>
+    <section class="xp" id="db-export" hidden aria-labelledby="xp-h">
+      <h2 id="xp-h">Export to AWS</h2>
+      <p class="muted">A full SQL copy of the database, ready to load into AWS RDS. Both databases are exported every night; export one now here.</p>
+      <form id="xp-form" class="xp-row">
+        <fieldset><legend class="sr-only">Database</legend>
+          <label><input type="radio" name="xp-scope" value="crm" checked> CRM</label>
+          <label><input type="radio" name="xp-scope" value="intranet"> Intranet</label>
+          <label><input type="radio" name="xp-scope" value="both"> Both</label>
+        </fieldset>
+        <button type="submit" class="btn sm" id="xp-go">Export to AWS</button>
+        <span id="xp-msg" role="status"></span>
+      </form>
+      <p id="xp-aws"></p>
+      <div id="xp-recent"></div>
+    </section>
   </div>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -733,7 +759,7 @@ function toast(msg) {
 }
 
 /* ---------- Routing ---------- */
-const VIEWS = { home: renderHome, todo: renderTodo, interactions: renderInteractions, allocator: renderAllocator, current: () => renderStagePage('current'), targeted: () => renderStagePage('targeted'), finder: renderFinder, capintro: renderCapIntro, cilead: renderCiLead, pairings: renderPairings, log: renderLog, search: renderSearch, companies: renderCompanies, people: renderPeople, settings: () => { view.innerHTML = ''; } };
+const VIEWS = { home: renderHome, todo: renderTodo, interactions: renderInteractions, allocator: renderAllocator, current: () => renderStagePage('current'), targeted: () => renderStagePage('targeted'), finder: renderFinder, capintro: renderCapIntro, cilead: renderCiLead, pairings: renderPairings, log: renderLog, search: renderSearch, companies: renderCompanies, people: renderPeople, settings: () => { view.innerHTML = ''; renderDbExport(); } };
 const view = document.getElementById('view');
 function route() {
   let v = location.hash.slice(1);
@@ -2401,6 +2427,45 @@ document.getElementById('export').addEventListener('click', async () => {
   db.meta = db.meta || { source: '', loadedAt: new Date().toISOString(), warnings: [] };
   db.meta.changes = 0; db.meta.savedAs = savedAs; save(false);
   toast(`Saved ${savedAs}`);
+});
+/* ---------- Export to AWS: a SQL copy of the CRM or intranet database (export administrators only) ---------- */
+const XP_NAMES = { crm: 'CRM', intranet: 'Intranet', both: 'CRM and intranet' };
+const xpWhen = s => s ? new Date(s).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+const xpSize = n => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+let xpTimer;
+async function renderDbExport() {
+  const box = document.getElementById('db-export');
+  clearTimeout(xpTimer);
+  if (!LIVE || !idToken()) { box.hidden = true; return; }
+  let st;
+  try { st = await api('GET', '/api/exports'); } catch { box.hidden = true; return; }
+  if (location.hash.slice(1) !== 'settings' || !st.allowed) { box.hidden = true; return; }
+  box.hidden = false;
+  const running = (st.runs || []).find(r => ['Running', 'Processing'].includes(r.status));
+  document.getElementById('xp-go').disabled = !!running;
+  document.getElementById('xp-msg').innerHTML = running ? `<span class="xp-warn">Exporting ${esc(XP_NAMES[running.scope] || running.scope)}… started ${esc(xpWhen(running.started))}</span>` : '';
+  document.getElementById('xp-aws').innerHTML = st.aws === 'not connected'
+    ? '<span class="xp-warn">AWS not connected yet.</span> Until it is, each copy is kept in Azure, in write-once storage for 13 weeks, and is sent to AWS once the account is set up.'
+    : 'Each copy is also sent to AWS.';
+  const rows = (st.recent || []).map(m => {
+    const dbs = Object.entries(m.databases || {}).map(([k, v]) => v.error ? `<span class="xp-bad">${esc(XP_NAMES[k] || k)}: failed</span>` : `${esc(XP_NAMES[k] || k)} ${xpSize(v.bytes)}`).join(', ');
+    return `<tr><td>${esc(xpWhen(m.exportedAt))}</td><td>${esc(XP_NAMES[m.scope] || m.scope || '')}</td><td>${dbs}</td><td>${esc(m.requestedBy || '')}</td><td>${esc(m.aws?.status === 'sent' ? 'Sent' : 'Kept in Azure')}</td></tr>`;
+  });
+  document.getElementById('xp-recent').innerHTML = rows.length
+    ? `<table><thead><tr><th>When</th><th>What</th><th>Copies</th><th>Asked by</th><th>AWS</th></tr></thead><tbody>${rows.join('')}</tbody></table>`
+    : '<p class="muted">No exports yet.</p>';
+  if (running) xpTimer = setTimeout(renderDbExport, 15000);
+}
+document.getElementById('xp-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const scope = new FormData(e.target).get('xp-scope'), btn = document.getElementById('xp-go'), msg = document.getElementById('xp-msg');
+  btn.disabled = true; msg.textContent = 'Starting…';
+  try {
+    await api('POST', '/api/exports', { scope });
+    msg.innerHTML = `<span class="xp-warn">Exporting ${esc(XP_NAMES[scope])}…</span> This takes a minute or two.`;
+    toast(`Export of ${XP_NAMES[scope]} started`);
+    xpTimer = setTimeout(renderDbExport, 8000);
+  } catch (err) { btn.disabled = false; msg.innerHTML = `<span class="xp-bad">${esc(err.message)}</span>`; }
 });
 const resetBtn = document.getElementById('reset');
 let resetArmed = false;
