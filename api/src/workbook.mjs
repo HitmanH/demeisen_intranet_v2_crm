@@ -3,7 +3,7 @@
 import * as XLSX from 'xlsx';
 
 const EXCEL_CELL_LIMIT = 32767;
-const DATE_FMT = { 'Date Shared': 'dd-mmm-yyyy', 'Interaction Date': 'dd-mmm-yyyy', 'Action Due Date': 'dd-mmm-yyyy', 'Last Updated': 'dd-mmm-yyyy hh:mm', 'Date': 'mmm-yy' };
+const DATE_FMT = { 'Profile Date': 'dd-mmm-yyyy', 'Date Shared': 'dd-mmm-yyyy', 'Interaction Date': 'dd-mmm-yyyy', 'Action Due Date': 'dd-mmm-yyyy', 'Last Updated': 'dd-mmm-yyyy hh:mm', 'Date': 'mmm-yy' };
 // Excel date serials written directly, so no time-zone shift can move a date by a day.
 const xd = s => s ? Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) / 864e5 + 25569 : '';
 const xdt = s => { if (!s) return ''; const d = new Date(s); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes()) / 864e5 + 25569; };
@@ -15,12 +15,14 @@ export const WORKBOOK_COLUMNS = {
     'Interaction Next Steps', 'Recorded By', 'Review', 'Last Updated', 'People Involved IDs', 'Recorded By ID'],
   Action: ['Action ID', 'Action Desc', 'Action Due Date', 'Status', 'Owner', 'Interaction ID', 'Company', 'Review', 'Owner ID'],
   'Counterparty Pairing': ['Pairing ID', 'Allocator', 'Prime CI', 'Connection', 'Detail', 'Date'],
-  'Material Shared': ['Interaction ID', 'Company', 'Material', 'Date Shared', 'Version']
+  'Material Shared': ['Interaction ID', 'Company', 'Material', 'Date Shared', 'Version'],
+  'CI Profile': ['Profile ID', 'Allocator', 'Introducer', 'Profile Date', 'Profile', 'Updated By']
 };
 const WIDTHS = {
   Company: [11, 13, 36, 18, 18, 26, 60], Person: [10, 26, 32, 34, 20, 16, 32, 40, 46],
   Interaction: [12, 12, 14, 30, 12, 16, 40, 80, 40, 15, 36, 18, 16, 12], Action: [10, 62, 15, 10, 15, 13, 30, 40, 10],
-  'Counterparty Pairing': [10, 36, 36, 30, 36, 10], 'Material Shared': [13, 36, 28, 14, 30]
+  'Counterparty Pairing': [10, 36, 36, 30, 36, 10], 'Material Shared': [13, 36, 28, 14, 30],
+  'CI Profile': [10, 36, 36, 14, 100, 22]
 };
 
 function sheet(tab, rows) {
@@ -62,5 +64,7 @@ export function buildWorkbook(data) {
   const shared = [...data.interactions].sort((a, b) => a.id - b.id).flatMap(i => (i.materials || []).map(m => ({ 'Interaction ID': i.id, 'Company': coName(i.companyId),
     'Material': m.name, 'Date Shared': xd(m.date), 'Version': m.version || '' })));
   XLSX.utils.book_append_sheet(wb, sheet('Material Shared', shared), 'Material Shared');
+  XLSX.utils.book_append_sheet(wb, sheet('CI Profile', sortId(data.ciProfiles || []).map(p => ({ 'Profile ID': p.id, 'Allocator': coName(p.allocatorId),
+    'Introducer': coName(p.sourceId), 'Profile Date': xd(p.date), 'Profile': p.text, 'Updated By': p.updatedBy || '' }))), 'CI Profile');
   return XLSX.write(wb, { bookType: 'xlsx', type: 'buffer' });
 }
