@@ -8,6 +8,7 @@ RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY api/src ./src
 COPY db/migrations ./migrations
 COPY web ./web
+COPY mobile ./mobile
 USER node
 EXPOSE 8080
 HEALTHCHECK NONE

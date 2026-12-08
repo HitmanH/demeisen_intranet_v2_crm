@@ -11,6 +11,9 @@
 // (the /crm/ paths keep working there) and show no link to the intranet.
 import { createServer } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { handleApi } from './index.mjs';
 import { verifyIdToken } from './azure.mjs';
 
@@ -21,6 +24,23 @@ const MAX_BODY = 5 * 1024 * 1024;
 // In the image the page sits at /app/web; in the repository it is ../../web from here.
 const pageUrl = [new URL('../web/index.html', import.meta.url), new URL('../../web/index.html', import.meta.url)].find(u => existsSync(u));
 const page = readFileSync(pageUrl);
+// The mobile app (demeisen_intranet_v2_crm_mobile, vendored into mobile/ at a fixed release): served at <base>m/.
+// Plain files with no CRM data in them; sign-in and data go through the same API as the main page.
+const mobileUrl = [new URL('../mobile/', import.meta.url), new URL('../../mobile/', import.meta.url)].find(u => existsSync(u));
+const MOBILE_DIR = mobileUrl ? fileURLToPath(mobileUrl) : null;
+const MOBILE_TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+async function sendMobile(res, rel) {
+  rel = normalize(rel || 'index.html');
+  if (rel.startsWith('..') || !MOBILE_TYPES[extname(rel)]) return json(res, 404, { error: 'Not found.' });
+  try {
+    const body = await readFile(join(MOBILE_DIR, rel));
+    // index.html and sw.js are checked on every visit so a new release is picked up; the rest is versioned by sw.js.
+    const fresh = rel === 'index.html' || rel === 'sw.js';
+    return send(res, 200, { 'content-type': MOBILE_TYPES[extname(rel)], 'cache-control': fresh ? 'no-cache' : 'max-age=300',
+      'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'" }, body);
+  } catch { return json(res, 404, { error: 'Not found.' }); }
+}
 const HUB = (process.env.HUB_ISSUER || '').replace(/\/$/, '');
 const HUB_HOSTS = (process.env.HUB_HOSTS || '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean);
 const cfgJs = c => Buffer.from(`window.CRM_CONFIG = ${JSON.stringify(c)};\n`);
@@ -67,6 +87,8 @@ export const server = createServer(async (req, res) => {
       return send(res, 200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' }, page);
     if (req.method === 'GET' && path === `${base}config.js`)
       return send(res, 200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' }, hub ? hubConfigFor(base, own) : config);
+    if (MOBILE_DIR && req.method === 'GET' && path === `${base}m`) return send(res, 301, { location: `${base}m/` }, '');
+    if (MOBILE_DIR && req.method === 'GET' && path.startsWith(`${base}m/`)) return sendMobile(res, decodeURIComponent(path.slice(base.length + 2)));
     if (!path.startsWith(`${base}api/`)) return json(res, 404, { error: 'Not found.' });
 
     const auth = req.headers.authorization || '';

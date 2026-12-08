@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<title>Demeisen CRM</title>
+<!-- Installed on the home screen (iOS 16.4+ / Android): full screen, own icon, own name. -->
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Demeisen CRM">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#F3F5F8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0F141B" media="(prefers-color-scheme: dark)">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="ui/assets/favicon.png">
+<link rel="stylesheet" href="ui/demeisen.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="m-top">
+  <a class="brand" href="#/"><i class="brand-mark" aria-hidden="true"></i>Demeisen <span>CRM</span></a>
+  <button type="button" class="m-icon" id="refresh" aria-label="Refresh data" title="Refresh">&#x21bb;</button>
+</header>
+<div class="m-net" id="net" hidden>No connection. Anything you type is kept on this phone until it is sent.</div>
+<main id="view" class="m-view" tabindex="-1"><p class="m-empty">Loading…</p></main>
+<nav class="m-tabs" aria-label="Main">
+  <a href="#/" data-tab="search"><span aria-hidden="true">&#x2315;</span>Search</a>
+  <a href="#/log" data-tab="log" class="m-tab-log"><span aria-hidden="true">&#xff0b;</span>Log</a>
+  <a href="#/actions" data-tab="actions"><span aria-hidden="true">&#x2713;</span>Actions</a>
+</nav>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<!-- The CRM's own sign-in settings (served by the CRM at the site root). Absent offline: the app says so. -->
+<script src="/config.js"></script>
+<script src="vendor/demeisen-auth.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
